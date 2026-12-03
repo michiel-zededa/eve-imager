@@ -53,8 +53,9 @@ class EveReleaseFetcher : public QObject
         QString          version;       // tag name, e.g. "17.0.1-lts"
         QDateTime        publishedAt;   // from GitHub published_at field
         bool             isLts = false; // true if the tag has the form X.Y.Z-lts
-        // Parsed from an LTS tag (X.Y.Z-lts); -1 for other releases. X.Y is the
-        // "LTS line"; the highest Z within a line is its newest patch release.
+        // Parsed from the tag (X.Y.Z, with or without a suffix such as -lts);
+        // -1 if the tag does not start with three numbers. X.Y is the release
+        // "line"; the highest Z within a line is its newest patch release.
         int              verMajor = -1;
         int              verMinor = -1;
         int              verPatch = -1;
@@ -86,22 +87,55 @@ public:
     QString statusMessage() const { return _statusMessage; }
 
     /**
-     * Version strings that have at least one installer asset, sorted newest
-     * first.  When showNonLts is false, only the newest patch release of each
-     * LTS line (X.Y) is returned (unless no LTS releases exist, in which case
-     * all are returned).  If that newest patch lacks an architecture that an
-     * older patch of the same line still offers, that older patch is listed too.
+     * The versions offered for download, newest version first. Which ones is
+     * decided by releaseFilter, maxMajors and showEarlierPatches:
+     *
+     *  - only releases with at least one installer asset;
+     *  - only the kinds of release that releaseFilter asks for;
+     *  - only the newest maxMajors major versions among those;
+     *  - of every release line (X.Y) only its newest patch release, unless
+     *    showEarlierPatches is set. If that newest patch lacks an architecture
+     *    that an older patch of the same line still offers, that older patch
+     *    is listed too.
+     *
+     * With the defaults this is the newest patch of each LTS line of the five
+     * newest major versions that have an LTS release.
      */
     Q_PROPERTY(QStringList versions READ versions NOTIFY releasesReady)
     QStringList versions() const;
 
     /**
-     * When false (default) only LTS releases are shown in the version list.
-     * Set to true to include all releases.
+     * Which kinds of release are listed: "lts" (default) for long-term
+     * support releases (tag X.Y.Z-lts), "nonLts" for all others, "all" for
+     * both. If GitHub has no LTS release at all, "lts" lists everything.
      */
-    Q_PROPERTY(bool showNonLts READ showNonLts WRITE setShowNonLts NOTIFY showNonLtsChanged)
-    bool showNonLts() const { return _showNonLts; }
-    void setShowNonLts(bool v);
+    Q_PROPERTY(QString releaseFilter READ releaseFilter WRITE setReleaseFilter NOTIFY releaseFilterChanged)
+    QString releaseFilter() const { return _releaseFilter; }
+    void setReleaseFilter(const QString &v);
+
+    /**
+     * How many major versions (17, 16, ...) are listed, counted from the
+     * newest one that has a release of the kind releaseFilter asks for.
+     * 0 lists every major version. Default 5.
+     */
+    Q_PROPERTY(int maxMajors READ maxMajors WRITE setMaxMajors NOTIFY maxMajorsChanged)
+    int maxMajors() const { return _maxMajors; }
+    void setMaxMajors(int v);
+
+    /**
+     * When false (default) a release line (X.Y) is listed once, with its
+     * newest patch release. When true every patch release is listed.
+     */
+    Q_PROPERTY(bool showEarlierPatches READ showEarlierPatches WRITE setShowEarlierPatches NOTIFY showEarlierPatchesChanged)
+    bool showEarlierPatches() const { return _showEarlierPatches; }
+    void setShowEarlierPatches(bool v);
+
+    /**
+     * How many major versions have a release of the kind releaseFilter asks
+     * for, in the part of the release list that has been loaded.
+     */
+    Q_PROPERTY(int availableMajors READ availableMajors NOTIFY releasesReady)
+    int availableMajors() const;
 
     /**
      * True while the size of a compressed image is being looked up (see
@@ -220,8 +254,15 @@ signals:
     void loadingChanged();
     void fetchFailedChanged();
     void statusMessageChanged();
-    void showNonLtsChanged();
+    void releaseFilterChanged();
+    void maxMajorsChanged();
+    void showEarlierPatchesChanged();
     void fetchFailed(const QString &message);
+    /**
+     * The first pages of the release list were read but a later one was not:
+     * the newest releases are listed, older ones may be missing.
+     */
+    void fetchIncomplete(const QString &message);
 
 private slots:
     void onFetchFinished(const QByteArray &data, const QUrl &url, const QUrl &effectiveUrl);
@@ -233,6 +274,15 @@ private:
     void finishProbe(const QUrl &url, qint64 size);
 
     void fetchPage(int page);
+    void finishFetch();
+    // True if the release list settings ask for more releases than the pages
+    // loaded so far contain
+    bool needsMorePages() const;
+    void fetchMoreIfNeeded();
+    // The releases of the kind releaseFilter asks for
+    bool matchesFilter(const ReleaseInfo &r, bool anyLts) const;
+    bool anyLtsRelease() const;
+    QList<int> filteredMajors() const;   // newest first
     int  parseReleases(const QByteArray &json);  // returns raw JSON entry count
     void setLoading(bool v);
     void setFetchFailed(bool v);
@@ -256,10 +306,21 @@ private:
     QHash<QUrl, QString>   _pendingProbes; // request URL -> asset URL as given by the caller
     bool    _loading     = false;
     bool    _fetchFailed = false;
-    bool    _showNonLts  = false;
+    QString _releaseFilter = QStringLiteral("lts");
+    int     _maxMajors   = 5;
+    bool    _showEarlierPatches = false;
     QString _statusMessage;
     int     _currentPage = 0;
-    static constexpr int MAX_PAGES = 3;  // 3 × 100 = up to 300 releases
+    // The last page GitHub returned was not full: there are no more releases
+    bool    _exhausted   = false;
+    static constexpr int PER_PAGE  = 100;  // GitHub's maximum
+    // Always read: the newest 300 releases. That covers every LTS line that is
+    // still maintained and several years of other releases.
+    static constexpr int MIN_PAGES = 3;
+    // Read further pages only when the release list settings ask for more
+    // major versions than those hold. The limit bounds the number of requests
+    // (GitHub allows 60 per hour without an account).
+    static constexpr int MAX_PAGES = 8;
 };
 
 #endif // EVERELEASEFETCHER_H

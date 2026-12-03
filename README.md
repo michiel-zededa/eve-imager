@@ -10,8 +10,8 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 
 ## Features
 
-- **Live release browser** — paginates all EVE-OS releases from [lf-edge/eve GitHub releases](https://github.com/lf-edge/eve/releases), showing the newest patch release of each LTS line, newest line first (17.0.x, 16.0.x, 14.5.x, …)
-- **LTS filter** — shows only releases tagged `X.Y.Z-lts`, and of each LTS line (`X.Y`) only the newest patch; if that newest patch was published without images for an architecture (e.g. arm64) that an older patch of the same line still has, the older patch is listed too; use the _Use local image file_ tab for non-LTS builds
+- **Live release browser** — reads the EVE-OS releases from [lf-edge/eve GitHub releases](https://github.com/lf-edge/eve/releases) and lists them newest version first. By default: the newest patch release of each LTS line (17.0.x, 16.0.x, 14.5.x, …) of the five newest major versions
+- **Choice of what is listed** — under _Advanced_ on the Version page: LTS releases, non-LTS releases or both; how many major versions (3, 5, 10 or all); and whether earlier patch releases are listed too. The choices are remembered
 - **Cascading selection** — choose Version → Architecture → Hypervisor → Platform; only combinations that actually have installer assets are shown
 - **OnLogic FR201** — for arm64/kvm the Platform list also offers _OnLogic FR201_ and _OnLogic FR201 without eMMC_: the generic image with the FR201 boot configuration applied after writing
 - **Multi-format support** — handles `.installer.raw`, `.installer.raw.zst` (zstd-compressed), `.installer.img` (gzip-compressed, used by older EVE ≤12.x releases), and `.installer.iso`; compressed formats are decompressed on the fly while writing; when a release offers both `.installer.raw` and `.installer.raw.zst`, the smaller `.raw.zst` download is used
@@ -68,7 +68,7 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 
 ## Usage
 
-1. **Version** — Select an EVE-OS version from the dropdown (loaded live from GitHub, newest first). Only LTS releases are shown (tags ending in `-lts`, e.g. `17.0.1-lts`), one entry per LTS line. Choose architecture, hypervisor, and platform; the page then shows the file that will be downloaded and how large a drive it needs. For arm64 with the kvm hypervisor the Platform list also has _OnLogic FR201_ and _OnLogic FR201 without eMMC_ (see [OnLogic FR201](#onlogic-fr201-platform-list-arm64kvm)). Going back to this page later keeps what you chose. Or switch to the _Use local image file_ tab to pick a `.raw`, `.img`, `.raw.zst` or `.iso` file you already have (useful for non-LTS builds, and for an image you saved earlier).
+1. **Version** — Select an EVE-OS version from the dropdown (loaded live from GitHub, newest first). Unless you change it, only LTS releases are listed (tags ending in `-lts`, e.g. `17.0.1-lts`), one entry per LTS line, for the five newest major versions; see [Which releases are listed](#which-releases-are-listed). Choose architecture, hypervisor, and platform; the page then shows the file that will be downloaded and how large a drive it needs. For arm64 with the kvm hypervisor the Platform list also has _OnLogic FR201_ and _OnLogic FR201 without eMMC_ (see [OnLogic FR201](#onlogic-fr201-platform-list-arm64kvm)). Going back to this page later keeps what you chose. Or switch to the _Use local image file_ tab to pick a `.raw`, `.img`, `.raw.zst` or `.iso` file you already have (useful for your own builds, and for an image you saved earlier).
 
 2. **Storage** — Select the target USB drive. Drives that are too small for the image, or read-only, are marked and cannot be selected. System drives are hidden unless you untick _Exclude system drives_. Double-check the device name and size before continuing: everything on the drive will be erased.
 
@@ -94,6 +94,25 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 5. **Done** — The drive is ejected automatically (unless you turned that off under _App options_). Boot your target device from it, or choose **Write another** to write the same image to another drive. After saving a file, the page shows where it was saved.
 
 ---
+
+### Which releases are listed
+
+The Version list normally offers what most devices should run: the newest patch release of each LTS line. _Advanced_, under the selection on the _Download release_ tab, changes that:
+
+| Setting | Choices | Default |
+|---|---|---|
+| **Releases listed** | LTS (tags ending in `-lts`), Non-LTS (all other releases, such as `17.14.0`), or Both | LTS |
+| **Major versions listed** | the newest 3, 5 or 10, or all | the newest 5 |
+| **List earlier patch releases** | off: each release line (such as `16.0`) is listed once, with its newest patch; on: every patch release | off |
+
+![Version step with the Advanced section open](doc/screenshots/version-advanced.png)
+
+- The list is always ordered by version number, newest first. Of two releases with the same number the LTS one comes first.
+- Major versions are counted among the releases of the chosen kind. With LTS that skips a major version without an LTS release (15, for example).
+- Only releases that have an installer image on GitHub are listed, and pre-releases never are. Older releases often have no installer image there, so asking for more major versions does not always add entries; the section then says how many major versions there are.
+- If the newest patch of a line has no image for an architecture that an older patch still has, that older patch is listed as well.
+- The app reads the newest 300 releases. It reads further back only when the settings ask for more major versions than those contain.
+- The choices are remembered. A version you had selected stays selected when it is still in the list.
 
 ## Using the ISO with EVE Netboot Installer
 

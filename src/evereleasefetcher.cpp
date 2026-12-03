@@ -18,8 +18,8 @@
 #include <algorithm>
 #include <limits>
 
-// GitHub API: 100 releases per page (maximum). EVE has 260+ releases so we
-// paginate to ensure all major-version LTS releases are visible.
+// GitHub API: 100 releases per page (maximum). EVE has more than 400
+// releases, so the list is read in pages; see MIN_PAGES and MAX_PAGES.
 static const char *RELEASES_URL_TEMPLATE =
     "https://api.github.com/repos/lf-edge/eve/releases?per_page=100&page=%1";
 
@@ -54,15 +54,39 @@ void EveReleaseFetcher::setStatusMessage(const QString &msg)
     emit statusMessageChanged();
 }
 
-// ── showNonLts property ───────────────────────────────────────────────────────
+// ── Release list settings ─────────────────────────────────────────────────────
 
-void EveReleaseFetcher::setShowNonLts(bool v)
+void EveReleaseFetcher::setReleaseFilter(const QString &v)
 {
-    if (_showNonLts == v) return;
-    _showNonLts = v;
-    emit showNonLtsChanged();
+    // Anything unknown means the default
+    const QString f = (v == QLatin1String("nonLts") || v == QLatin1String("all"))
+                      ? v : QStringLiteral("lts");
+    if (_releaseFilter == f) return;
+    _releaseFilter = f;
+    emit releaseFilterChanged();
     // Re-emit releasesReady so the QML version combo model is refreshed
-    if (!_releases.isEmpty())
+    if (!_releases.isEmpty() && !_loading)
+        emit releasesReady();
+    fetchMoreIfNeeded();
+}
+
+void EveReleaseFetcher::setMaxMajors(int v)
+{
+    if (v < 0) v = 0;
+    if (_maxMajors == v) return;
+    _maxMajors = v;
+    emit maxMajorsChanged();
+    if (!_releases.isEmpty() && !_loading)
+        emit releasesReady();
+    fetchMoreIfNeeded();
+}
+
+void EveReleaseFetcher::setShowEarlierPatches(bool v)
+{
+    if (_showEarlierPatches == v) return;
+    _showEarlierPatches = v;
+    emit showEarlierPatchesChanged();
+    if (!_releases.isEmpty() && !_loading)
         emit releasesReady();
 }
 
@@ -76,6 +100,7 @@ void EveReleaseFetcher::fetchReleases()
     setFetchFailed(false);
     setStatusMessage(tr("Loading releases…"));
     _releases.clear();
+    _exhausted = false;
     fetchPage(1);
 }
 
@@ -93,20 +118,49 @@ void EveReleaseFetcher::onFetchFinished(const QByteArray &data,
                                         const QUrl & /*url*/,
                                         const QUrl & /*effectiveUrl*/)
 {
-    int countBefore = _releases.size();
-    int pageEntries = parseReleases(data);  // raw JSON entries on this page
-    Q_UNUSED(countBefore)
+    // Raw entry count (not the number of releases with assets), so a page
+    // full of releases without installer images does not end the paging.
+    const int pageEntries = parseReleases(data);
+    if (pageEntries < PER_PAGE)
+        _exhausted = true;      // a page that is not full is the last one
 
-    // Continue if the page was non-empty AND we haven't reached the limit.
-    // Use raw entry count (not filtered asset count) so a page full of
-    // non-.raw releases (e.g. older .img-only releases) doesn't stop pagination.
-    if (pageEntries > 0 && _currentPage < MAX_PAGES) {
+    if (needsMorePages()) {
         setStatusMessage(tr("Loading releases… (page %1)").arg(_currentPage + 1));
         fetchPage(_currentPage + 1);
         return;
     }
 
-    // All pages fetched — sort everything newest-first and notify
+    finishFetch();
+}
+
+bool EveReleaseFetcher::needsMorePages() const
+{
+    if (_exhausted || _currentPage >= MAX_PAGES)
+        return false;
+    if (_currentPage < MIN_PAGES)
+        return true;
+    // Beyond the pages that are always read: only if the settings ask for
+    // more major versions than have been found so far.
+    return _maxMajors == 0 || filteredMajors().size() < _maxMajors;
+}
+
+void EveReleaseFetcher::fetchMoreIfNeeded()
+{
+    // Nothing loaded yet (or a load is running, which checks by itself)
+    if (_loading || _currentPage == 0 || _releases.isEmpty())
+        return;
+    if (!needsMorePages())
+        return;
+    setLoading(true);
+    setFetchFailed(false);
+    setStatusMessage(tr("Loading releases… (page %1)").arg(_currentPage + 1));
+    fetchPage(_currentPage + 1);
+}
+
+void EveReleaseFetcher::finishFetch()
+{
+    // Newest first. Lookups go by version string; versions() does its own
+    // ordering by version number.
     std::sort(_releases.begin(), _releases.end(),
               [](const ReleaseInfo &a, const ReleaseInfo &b) {
                   return a.publishedAt > b.publishedAt;
@@ -127,10 +181,21 @@ void EveReleaseFetcher::onFetchFinished(const QByteArray &data,
 
 void EveReleaseFetcher::onFetchError(const QString &errorMessage, const QUrl & /*url*/)
 {
+    qWarning() << "EveReleaseFetcher: fetch error on page" << _currentPage << ":" << errorMessage;
+
+    // A later page failed (for example GitHub's request limit): the releases
+    // read so far are the newest ones, so list those and say that the list
+    // is not complete.
+    if (_currentPage > 1 && !_releases.isEmpty()) {
+        --_currentPage;         // this page was not read; a later attempt asks for it again
+        finishFetch();
+        emit fetchIncomplete(errorMessage);
+        return;
+    }
+
     setLoading(false);
     setFetchFailed(true);
     setStatusMessage(tr("Error: %1").arg(errorMessage));
-    qWarning() << "EveReleaseFetcher: fetch error:" << errorMessage;
     emit fetchFailed(errorMessage);
 }
 
@@ -277,6 +342,12 @@ int EveReleaseFetcher::parseReleases(const QByteArray &json)
         const QRegularExpressionMatch ltsMatch = ltsTagRe.match(tagName);
         const bool isLts = ltsMatch.hasMatch();
 
+        // The version numbers of any release, for ordering the list and for
+        // counting major versions. A tag may carry a suffix (17.0.1-lts).
+        static const QRegularExpression versionRe(
+            QStringLiteral("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?![\\d.])"));
+        const QRegularExpressionMatch versionMatch = versionRe.match(tagName);
+
         // Parse publication date for chronological sorting
         QDateTime publishedAt = QDateTime::fromString(
             ro["published_at"].toString(), Qt::ISODate);
@@ -388,14 +459,22 @@ int EveReleaseFetcher::parseReleases(const QByteArray &json)
         if (assets.isEmpty())
             continue;   // No installer images for this release — skip
 
+        // A release published while the pages are being read moves the others
+        // down by one, so the next page can repeat an entry.
+        bool known = false;
+        for (const ReleaseInfo &r : std::as_const(_releases))
+            if (r.version == tagName) { known = true; break; }
+        if (known)
+            continue;
+
         ReleaseInfo rel;
         rel.version     = tagName;
         rel.publishedAt = publishedAt;
         rel.isLts       = isLts;
-        if (isLts) {
-            rel.verMajor = ltsMatch.captured(1).toInt();
-            rel.verMinor = ltsMatch.captured(2).toInt();
-            rel.verPatch = ltsMatch.captured(3).toInt();
+        if (versionMatch.hasMatch()) {
+            rel.verMajor = versionMatch.captured(1).toInt();
+            rel.verMinor = versionMatch.captured(2).toInt();
+            rel.verPatch = versionMatch.captured(3).toInt();
         }
         rel.assets      = assets;
         rel.isoAssets   = isoAssets;
@@ -410,60 +489,112 @@ int EveReleaseFetcher::parseReleases(const QByteArray &json)
 
 // ── Property accessors ────────────────────────────────────────────────────────
 
+bool EveReleaseFetcher::anyLtsRelease() const
+{
+    for (const ReleaseInfo &r : _releases)
+        if (r.isLts) return true;
+    return false;
+}
+
+bool EveReleaseFetcher::matchesFilter(const ReleaseInfo &r, bool anyLts) const
+{
+    if (_releaseFilter == QLatin1String("all"))
+        return true;
+    if (_releaseFilter == QLatin1String("nonLts"))
+        return !r.isLts;
+    // "lts". Should GitHub have no LTS release at all, list what there is
+    // rather than nothing.
+    return r.isLts || !anyLts;
+}
+
+QList<int> EveReleaseFetcher::filteredMajors() const
+{
+    const bool anyLts = anyLtsRelease();
+    QList<int> majors;
+    for (const ReleaseInfo &r : _releases) {
+        if (r.verMajor >= 0 && matchesFilter(r, anyLts) && !majors.contains(r.verMajor))
+            majors.append(r.verMajor);
+    }
+    std::sort(majors.begin(), majors.end(), std::greater<int>());
+    return majors;
+}
+
+int EveReleaseFetcher::availableMajors() const
+{
+    return filteredMajors().size();
+}
+
 QStringList EveReleaseFetcher::versions() const
 {
-    // Check whether any LTS releases exist at all
-    bool anyLts = false;
+    const bool anyLts = anyLtsRelease();
+
+    // The major versions that are listed: the newest maxMajors of those that
+    // have a release of the wanted kind
+    QList<int> majors = filteredMajors();
+    if (_maxMajors > 0 && majors.size() > _maxMajors)
+        majors = majors.mid(0, _maxMajors);
+
+    QList<const ReleaseInfo *> picked;
+    QList<const ReleaseInfo *> unnumbered;   // tags that are not X.Y.Z
     for (const ReleaseInfo &r : _releases) {
-        if (r.isLts) { anyLts = true; break; }
+        if (!matchesFilter(r, anyLts))
+            continue;
+        if (r.verMajor < 0)
+            unnumbered.append(&r);
+        else if (majors.contains(r.verMajor))
+            picked.append(&r);
     }
 
-    // LTS filter active: show the newest patch release of every LTS line (X.Y).
+    // Of every release line (X.Y) keep the newest patch release only.
     //
     // "Newest" is decided by the patch number, not the publication date, so a
-    // back-ported patch on an older line cannot shadow anything.
+    // back-ported patch on an older line cannot shadow anything. With the same
+    // patch number the LTS release wins (13.4.0-lts over 13.4.0).
     //
     // The newest patch is tracked per architecture: if the newest patch of a
     // line was published without (say) arm64 assets, the newest older patch
     // that does have them is listed as well, so no architecture loses access
     // to a line. In the normal case every architecture agrees and the line
     // contributes exactly one entry.
-    if (!_showNonLts && anyLts) {
-        struct Pick { int patch = -1; QString version; };
+    if (!_showEarlierPatches) {
         // (major, minor) -> arch -> newest patch offering that arch
-        QMap<QPair<int, int>, QHash<QString, Pick>> lines;
-        for (const ReleaseInfo &r : _releases) {
-            if (!r.isLts) continue;
-            QHash<QString, Pick> &byArch = lines[qMakePair(r.verMajor, r.verMinor)];
-            for (const AssetInfo &a : r.assets) {
-                Pick &p = byArch[a.arch];
-                if (r.verPatch > p.patch) {
-                    p.patch = r.verPatch;
-                    p.version = r.version;
-                }
+        QMap<QPair<int, int>, QHash<QString, const ReleaseInfo *>> lines;
+        for (const ReleaseInfo *r : std::as_const(picked)) {
+            QHash<QString, const ReleaseInfo *> &byArch = lines[qMakePair(r->verMajor, r->verMinor)];
+            for (const AssetInfo &a : r->assets) {
+                const ReleaseInfo *&best = byArch[a.arch];
+                if (!best || r->verPatch > best->verPatch
+                        || (r->verPatch == best->verPatch && r->isLts && !best->isLts))
+                    best = r;
             }
         }
-
-        // Newest line first; within a line, newest patch first.
-        QStringList result;
-        for (auto line = lines.constEnd(); line != lines.constBegin(); ) {
-            --line;
-            QMap<int, QString> byPatch;   // patch -> version (de-duplicates arches)
-            for (const Pick &p : line.value())
-                byPatch.insert(p.patch, p.version);
-            for (auto v = byPatch.constEnd(); v != byPatch.constBegin(); ) {
-                --v;
-                result.append(v.value());
-            }
-        }
-        return result;
+        picked.clear();
+        for (const auto &byArch : std::as_const(lines))
+            for (const ReleaseInfo *r : byArch)
+                if (!picked.contains(r))
+                    picked.append(r);
     }
 
-    // Non-LTS mode (or no LTS releases found): return everything as-is.
+    // Newest version first; of two with the same numbers the LTS one first
+    std::sort(picked.begin(), picked.end(),
+              [](const ReleaseInfo *a, const ReleaseInfo *b) {
+                  if (a->verMajor != b->verMajor) return a->verMajor > b->verMajor;
+                  if (a->verMinor != b->verMinor) return a->verMinor > b->verMinor;
+                  if (a->verPatch != b->verPatch) return a->verPatch > b->verPatch;
+                  if (a->isLts != b->isLts)       return a->isLts;
+                  return a->publishedAt > b->publishedAt;
+              });
+
     QStringList result;
-    result.reserve(_releases.size());
-    for (const ReleaseInfo &r : _releases)
-        result.append(r.version);
+    result.reserve(picked.size() + unnumbered.size());
+    for (const ReleaseInfo *r : std::as_const(picked))
+        result.append(r->version);
+    // Releases whose tag is not a version number have no major version to
+    // count: they are listed, last, only when every major version is.
+    if (_maxMajors == 0) {
+        for (const ReleaseInfo *r : std::as_const(unnumbered))
+            result.append(r->version);
+    }
     return result;
 }
 
