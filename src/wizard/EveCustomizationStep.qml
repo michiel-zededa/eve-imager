@@ -336,7 +336,7 @@ WizardStepBase {
             label: qsTr("Password")
             ImTextField {
                 Layout.fillWidth: true
-                placeholderText: qsTr("WPA2 passphrase")
+                placeholderText: qsTr("8 to 63 characters")
                 echoMode: TextInput.Password
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
                 Accessible.name: qsTr("WiFi password")
@@ -944,11 +944,13 @@ WizardStepBase {
                 Layout.fillWidth: true
                 enabled: !root.bootstrapActive
                 title: qsTr("WiFi")
-                summary: root.bootstrapActive ? qsTr("From the bootstrap config") : (root.cfg.wifiSsid || qsTr("Not set"))
+                // A bootstrap config cannot hold WiFi settings (it has no way
+                // to protect the password), and EVE-OS ignores ours beside one
+                summary: root.bootstrapActive ? qsTr("Not possible with a bootstrap config") : (root.cfg.wifiSsid || qsTr("Not set"))
                 badge: root.bootstrapActive ? "" : root.badge(root.cfg.wifiSsid ? 1 : 0)
 
                 Text {
-                    text: qsTr("A WiFi network for EVE-OS to use on first boot. Leave empty to use a network cable.")
+                    text: qsTr("A WiFi network (WPA2 Personal, with a password) for EVE-OS to use on first boot. Leave empty to use a network cable.")
                     font.family: Style.fontFamily
                     font.pointSize: Style.fontSizeDescription
                     color: Style.muted
@@ -1195,7 +1197,7 @@ WizardStepBase {
                 badge: root.badge(root.bootstrapActive ? 1 : 0)
 
                 Text {
-                    text: qsTr("A bootstrap config is a file exported from the controller for one device. When one is chosen, the network settings come from that file, and the Network interfaces, WiFi and Proxy sections are switched off.")
+                    text: qsTr("A bootstrap config is a file exported from the controller for one device. When one is chosen, the network settings come from that file, and the Network interfaces, WiFi and Proxy sections are switched off. A bootstrap config cannot hold WiFi settings: such a device needs a network cable or a cellular modem to reach the controller the first time.")
                     font.family: Style.fontFamily
                     font.pointSize: Style.fontSizeDescription
                     color: Style.muted

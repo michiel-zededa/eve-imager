@@ -9,6 +9,7 @@
 #include "devicewrapperstructs.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageAuthenticationCode>
 #include <QRegularExpression>
 #include <QString>
 #include <QUrl>
@@ -251,6 +253,56 @@ void addProxy(QJsonObject &port, const ProxySettings &p, bool withLegacyCertKey,
     }
 }
 
+// PBKDF2 with HMAC-SHA1 (RFC 8018, section 5.2)
+QByteArray pbkdf2Sha1(const QByteArray &password, const QByteArray &salt, int iterations, int length)
+{
+    QByteArray key;
+    for (quint32 block = 1; key.size() < length; ++block) {
+        const char index[4] = { char(block >> 24), char(block >> 16), char(block >> 8), char(block) };
+        QByteArray u = QMessageAuthenticationCode::hash(salt + QByteArray(index, 4), password,
+                                                        QCryptographicHash::Sha1);
+        QByteArray t = u;
+        for (int i = 1; i < iterations; ++i) {
+            u = QMessageAuthenticationCode::hash(u, password, QCryptographicHash::Sha1);
+            for (qsizetype j = 0; j < t.size(); ++j)
+                t[j] = char(t[j] ^ u[j]);
+        }
+        key += t;
+    }
+    return key.left(length);
+}
+
+// The WiFi key in the form EVE-OS wants it.
+//
+// EVE-OS writes the value into its WiFi configuration as "psk=<value>",
+// without quotes, in every release: that is the place of the 256-bit key as 64
+// hexadecimal digits, not of the password. A password written there is
+// refused, and the device never joins the network. The key is derived from
+// the password and the network name the way WPA and WPA2 Personal define it,
+// which is what the wpa_passphrase tool prints.
+//
+// A value that already is such a key (64 hexadecimal digits) is used as it is.
+QString wifiPskHex(const QString &ssid, const QString &password)
+{
+    static const QRegularExpression rawKey(QStringLiteral("^[0-9A-Fa-f]{64}$"));
+    if (rawKey.match(password).hasMatch())
+        return password.toLower();
+
+    const QByteArray ssidBytes = ssid.toUtf8();
+    const QByteArray passBytes = password.toUtf8();
+    if (ssidBytes.size() > 32)
+        fail(tr("The WiFi network name is too long: at most 32 characters."));
+    if (password.isEmpty())
+        fail(tr("Enter the WiFi password. EVE-OS cannot join a WiFi network without one."));
+    if (passBytes.size() < 8 || passBytes.size() > 63)
+        fail(tr("A WiFi password has 8 to 63 characters."));
+    for (const char c : passBytes) {
+        if (c < 32 || c > 126)
+            fail(tr("The WiFi password has a character that WiFi passwords cannot have. Use letters, digits and common symbols."));
+    }
+    return QString::fromLatin1(pbkdf2Sha1(passBytes, ssidBytes, 4096, 32).toHex());
+}
+
 QByteArray buildOverrideJsonImpl(const QVariantMap &config, bool withLegacyCertKey)
 {
     const ProxySettings proxy = readProxy(config);
@@ -350,8 +402,8 @@ QByteArray buildOverrideJsonImpl(const QVariantMap &config, bool withLegacyCertK
         QJsonObject wifiEntry;
         wifiEntry[QStringLiteral("SSID")] = wifiSsid;
         wifiEntry[QStringLiteral("KeyScheme")] = WifiKeySchemeWpaPsk;
-        if (!wifiPass.isEmpty())
-            wifiEntry[QStringLiteral("Password")] = wifiPass;
+        // Not the password itself: see wifiPskHex()
+        wifiEntry[QStringLiteral("Password")] = wifiPskHex(wifiSsid, wifiPass);
 
         QJsonObject wirelessCfg;
         wirelessCfg[QStringLiteral("WType")] = WirelessTypeWifi;
