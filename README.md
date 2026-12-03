@@ -10,8 +10,8 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 
 ## Features
 
-- **Live release browser** — paginates all EVE-OS releases from [lf-edge/eve GitHub releases](https://github.com/lf-edge/eve/releases), showing the newest patch release of each LTS line, newest line first (17.0.x, 16.0.x, 14.5.x, …)
-- **LTS filter** — shows only releases tagged `X.Y.Z-lts`, and of each LTS line (`X.Y`) only the newest patch; if that newest patch was published without images for an architecture (e.g. arm64) that an older patch of the same line still has, the older patch is listed too; use the _Use local image file_ tab for non-LTS builds
+- **Live release browser** — reads the EVE-OS releases from [lf-edge/eve GitHub releases](https://github.com/lf-edge/eve/releases) and lists them newest version first. By default: the newest patch release of each LTS line (17.0.x, 16.0.x, 14.5.x, …) of the five newest major versions
+- **Choice of what is listed** — under _Advanced_ on the Version page: LTS releases, non-LTS releases or both; how many major versions (3, 5, 10 or all); and whether earlier patch releases are listed too. The choices are remembered
 - **Cascading selection** — choose Version → Architecture → Hypervisor → Platform; only combinations that actually have installer assets are shown
 - **OnLogic FR201** — for arm64/kvm the Platform list also offers _OnLogic FR201_ and _OnLogic FR201 without eMMC_: the generic image with the FR201 boot configuration applied after writing
 - **Multi-format support** — handles `.installer.raw`, `.installer.raw.zst` (zstd-compressed), `.installer.img` (gzip-compressed, used by older EVE ≤12.x releases), and `.installer.iso`; compressed formats are decompressed on the fly while writing; when a release offers both `.installer.raw` and `.installer.raw.zst`, the smaller `.raw.zst` download is used
@@ -68,7 +68,7 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 
 ## Usage
 
-1. **Version** — Select an EVE-OS version from the dropdown (loaded live from GitHub, newest first). Only LTS releases are shown (tags ending in `-lts`, e.g. `17.0.1-lts`), one entry per LTS line. Choose architecture, hypervisor, and platform; the page then shows the file that will be downloaded and how large a drive it needs. For arm64 with the kvm hypervisor the Platform list also has _OnLogic FR201_ and _OnLogic FR201 without eMMC_ (see [OnLogic FR201](#onlogic-fr201-platform-list-arm64kvm)). Going back to this page later keeps what you chose. Or switch to the _Use local image file_ tab to pick a `.raw`, `.img`, `.raw.zst` or `.iso` file you already have (useful for non-LTS builds, and for an image you saved earlier).
+1. **Version** — Select an EVE-OS version from the dropdown (loaded live from GitHub, newest first). Unless you change it, only LTS releases are listed (tags ending in `-lts`, e.g. `17.0.1-lts`), one entry per LTS line, for the five newest major versions; see [Which releases are listed](#which-releases-are-listed). Choose architecture, hypervisor, and platform; the page then shows the file that will be downloaded and how large a drive it needs. For arm64 with the kvm hypervisor the Platform list also has _OnLogic FR201_ and _OnLogic FR201 without eMMC_ (see [OnLogic FR201](#onlogic-fr201-platform-list-arm64kvm)). Going back to this page later keeps what you chose. Or switch to the _Use local image file_ tab to pick a `.raw`, `.img`, `.raw.zst` or `.iso` file you already have (useful for your own builds, and for an image you saved earlier).
 
 2. **Storage** — Select the target USB drive. Drives that are too small for the image, or read-only, are marked and cannot be selected. System drives are hidden unless you untick _Exclude system drives_. Double-check the device name and size before continuing: everything on the drive will be erased.
 
@@ -94,6 +94,25 @@ EVE Imager downloads EVE-OS releases directly from GitHub, lets you configure de
 5. **Done** — The drive is ejected automatically (unless you turned that off under _App options_). Boot your target device from it, or choose **Write another** to write the same image to another drive. After saving a file, the page shows where it was saved.
 
 ---
+
+### Which releases are listed
+
+The Version list normally offers what most devices should run: the newest patch release of each LTS line. _Advanced_, under the selection on the _Download release_ tab, changes that:
+
+| Setting | Choices | Default |
+|---|---|---|
+| **Releases listed** | LTS (tags ending in `-lts`), Non-LTS (all other releases, such as `17.14.0`), or Both | LTS |
+| **Major versions listed** | the newest 3, 5 or 10, or all | the newest 5 |
+| **List earlier patch releases** | off: each release line (such as `16.0`) is listed once, with its newest patch; on: every patch release | off |
+
+![Version step with the Advanced section open](doc/screenshots/version-advanced.png)
+
+- The list is always ordered by version number, newest first. Of two releases with the same number the LTS one comes first.
+- Major versions are counted among the releases of the chosen kind. With LTS that skips a major version without an LTS release (15, for example).
+- Only releases that have an installer image on GitHub are listed, and pre-releases never are. Older releases often have no installer image there, so asking for more major versions does not always add entries; the section then says how many major versions there are.
+- If the newest patch of a line has no image for an architecture that an older patch still has, that older patch is listed as well.
+- The app reads the newest 300 releases. It reads further back only when the settings ask for more major versions than those contain.
+- The choices are remembered. A version you had selected stays selected when it is still in the list.
 
 ## Using the ISO with EVE Netboot Installer
 
@@ -168,13 +187,14 @@ After writing the image, EVE Imager puts these files on the `CONFIG` FAT partiti
 
 | File | Setting |
 |---|---|
-| `DevicePortConfig/override.json` | Network interfaces (DHCP or static address, gateway, DNS, NTP, VLANs, management or not), WiFi (SSID and WPA2 password), proxy (address, _do not proxy_ list, PAC URL or PAC file, or automatic discovery) and the inspection CA certificates. Not written when none of these is set: EVE-OS then uses DHCP on its wired ports. |
-| `bootstrap-config.pb` | A _bootstrap config_ exported by the controller. EVE-OS then ignores `override.json`, so the Network interfaces, WiFi and Proxy sections are switched off while one is chosen. |
+| `DevicePortConfig/override.json` | Network interfaces (DHCP or static address, gateway, DNS, NTP, VLANs, management or not), WiFi (network name and key, see below), proxy (address, _do not proxy_ list, PAC URL or PAC file, or automatic discovery) and the inspection CA certificates. Not written when none of these is set: EVE-OS then uses DHCP on its wired ports. |
+| `bootstrap-config.pb` | A _bootstrap config_ exported by the controller. EVE-OS then ignores `override.json`, so the Network interfaces, WiFi and Proxy sections are switched off while one is chosen. A bootstrap config cannot hold WiFi settings, so such a device needs a network cable or a cellular modem to onboard. |
 
 Notes:
 
 - **How the device finds the proxy.** One way is written, because EVE-OS uses a PAC script whenever it has one: the proxy's address (with an optional _do not proxy_ list), automatic discovery (WPAD: the device asks the network through DHCP and DNS), a PAC script at a URL, or a PAC file that is put on the device.
 - **Traffic inspection (TLS or SSL inspection).** A proxy or firewall that opens HTTPS traffic to check it presents its own certificates, so the device must trust its CA before it can reach the controller. This is independent of the proxy setting: a firewall or transparent proxy inspects without the device being given any address, and then the certificate is all there is to configure. The CA certificate (PEM or DER; several are possible in Advanced) goes into the network configuration, the same place the controller would put it. The app shows the certificate's subject and expiry date when you choose the file, and refuses a file that is not a certificate.
+- **WiFi.** For a device that has to reach the controller over WiFi the first time. Only networks with a password are possible (WPA2 Personal): EVE-OS has no setting for an open network, and a WPA3-only network does not work. EVE-OS wants the 256-bit key of the network, not the password, so the app derives that key from the password and the network name (as `wpa_passphrase` does) and writes the key; the password itself is not written to the drive. A key you already have (64 hexadecimal digits) can be entered in place of the password. Versions before 2.2.0 wrote the password itself, which EVE-OS cannot use: write drives made for WiFi again. The WiFi interface is taken to be `wlan0`, and whether a WiFi card works depends on the drivers in EVE-OS.
 - **Simple view and ports.** WiFi, proxy and inspection settings made in the Simple view apply to `eth0` (and `wlan0` for WiFi). If the device's uplink is another port, list it under _Network interfaces_ in Advanced.
 - The network configuration only gets the device online for onboarding; once the device is onboarded, the controller's network configuration takes over.
 - EVE-OS limits `override.json` to 16 KB. The app tells you when certificates make it larger.

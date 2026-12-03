@@ -13,6 +13,10 @@ name: Build release binaries
 #     binaries as workflow artifacts (handy for validating the pipeline).
 
 on:
+  # TEMPORARY: test builds of the work branch. Remove before merging.
+  push:
+    branches:
+      - claude/eve-imager-version-sync-iqhhlp
   release:
     types: [published]
   workflow_dispatch:
